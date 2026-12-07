@@ -9,18 +9,19 @@
 import Phaser from 'phaser';
 import { C, CSS, FONT } from '../theme';
 import { audio } from '../audio';
-import { loadSave, patchSave } from '../save';
+import { loadSave, patchSave, writeSave, prestigeTotal } from '../save';
 import { LEVELS, LevelDef } from '../config';
 import { PillButton } from '../ui/Button';
 import { DEBUG } from '../debug';
 import { getLocale, levelName, setLocale, statsLine, t, tN, StrKey } from '../i18n';
 
 /** Campaign biomes — level ranges live here as the campaign grows
- * (Woodlands 1-10 today; the others are "coming soon" teasers). */
+ * (Woodlands 1-10 today; the others are "coming soon" teasers). `key`
+ * indexes the per-biome prestige tally in the save. */
 const BIOME = {
-  woodlands: { nameKey: 'biomeWoodlands' as StrKey, first: 1, last: 10 },
-  deepmarsh: { nameKey: 'biomeDeepmarsh' as StrKey },
-  ashen: { nameKey: 'biomeAshen' as StrKey },
+  woodlands: { key: 'woodlands', nameKey: 'biomeWoodlands' as StrKey, first: 1, last: 10 },
+  deepmarsh: { key: 'deepmarsh', nameKey: 'biomeDeepmarsh' as StrKey },
+  ashen: { key: 'ashen', nameKey: 'biomeAshen' as StrKey },
 };
 
 // vertical choreography (collapsed → expanded)
@@ -38,6 +39,8 @@ export class MenuScene extends Phaser.Scene {
   private gridLayer?: Phaser.GameObjects.Container;
   private gridRows: Phaser.GameObjects.Container[] = [];
   private statsText?: Phaser.GameObjects.Text;
+  private prestigeC?: Phaser.GameObjects.Container;
+  private prestigeEligible = false;
 
   constructor() {
     super('Menu');
@@ -55,6 +58,8 @@ export class MenuScene extends Phaser.Scene {
     this.teaserC = undefined;
     this.gridLayer = undefined;
     this.gridRows = [];
+    this.prestigeC = undefined;
+    this.prestigeEligible = false;
 
     // backdrop: deep field + soft radial lift behind the lantern
     this.cameras.main.setBackgroundColor(C.bg);
@@ -94,17 +99,22 @@ export class MenuScene extends Phaser.Scene {
       .setOrigin(0.5);
 
     // ---- the Lantern — never hides; the expanded card simply overlaps it ----
+    // (the Hollow Grove lantern texture carries no baked halo — the live
+    // ADD glow is the whole halo, as in GameScene)
+    // Prestige flair (cosmetic only): banked ★ warm the halo toward gold
+    // and let it breathe a little wider — subtle, capped, no balance impact.
+    const pTotal = prestigeTotal(loadSave());
     const lanternGlow = this.add
       .image(cx, 340, 'glow')
-      .setScale(2.2)
-      .setTint(C.amber)
-      .setAlpha(0.55)
+      .setScale(2.6 + Math.min(pTotal, 12) * 0.06)
+      .setTint(pTotal > 0 ? 0xffd98a : C.amber)
+      .setAlpha(0.6)
       .setBlendMode(Phaser.BlendModes.ADD);
     const lantern = this.add.image(cx, 340, 'lantern').setScale(0.44);
     this.tweens.add({
       targets: lanternGlow,
-      scale: 2.6,
-      alpha: 0.8,
+      scale: 3.0,
+      alpha: 0.85,
       duration: 2400,
       yoyo: true,
       repeat: -1,
@@ -151,6 +161,20 @@ export class MenuScene extends Phaser.Scene {
       .text(cx, 505, stats, { fontFamily: FONT, fontSize: '17px', color: CSS.muted })
       .setResolution(2)
       .setOrigin(0.5);
+
+    // ---- prestige badge: total ★ banked across all biomes (persistent) ----
+    if (pTotal > 0) {
+      this.add
+        .text(width - 30, 44, `★ ${pTotal}`, {
+          fontFamily: FONT,
+          fontSize: '20px',
+          color: CSS.amber,
+          fontStyle: 'bold',
+        })
+        .setResolution(2)
+        .setOrigin(1, 0.5)
+        .setShadow(0, 0, CSS.amber, 10, true, true);
+    }
 
     this.buildBiomeHub();
     this.buildActions();
@@ -207,6 +231,20 @@ export class MenuScene extends Phaser.Scene {
     this.teaserC = this.add.container(0, 0);
     this.teaserC.add(this.teaserCard(240, 762, 216, 116, t(BIOME.deepmarsh.nameKey)));
     this.teaserC.add(this.teaserCard(480, 762, 216, 116, t(BIOME.ashen.nameKey)));
+
+    // ---- prestige reset — only for a FULLY cleared biome, only while the
+    // grid is expanded (sits in the gap under the grid, above the daily row)
+    this.prestigeEligible = cleared === total;
+    if (this.prestigeEligible) {
+      this.prestigeC = this.add.container(0, 0).setVisible(false).setAlpha(0);
+      this.prestigeC.add(
+        new PillButton(this, {
+          x: 360, y: 996, w: 460, h: 56, label: `${t('prestige')} ★`,
+          color: C.amber, textColor: '#101830', fontSize: 18,
+          onClick: () => this.showPrestige(),
+        }).container,
+      );
+    }
 
     // ---- the 2×5 level grid, hidden until the card opens ----
     const grid = this.add.container(0, 0).setVisible(false).setAlpha(0);
@@ -275,6 +313,16 @@ export class MenuScene extends Phaser.Scene {
         });
       });
       this.time.delayedCall(60 + 5 * 36 + 260, () => (this.animating = false));
+      if (this.prestigeC) {
+        this.prestigeC.setVisible(true);
+        this.tweens.add({
+          targets: this.prestigeC,
+          alpha: 1,
+          duration: 220,
+          delay: 240,
+          ease: 'Sine.easeOut',
+        });
+      }
     } else {
       this.tweens.add({
         targets: this.gridLayer,
@@ -283,6 +331,15 @@ export class MenuScene extends Phaser.Scene {
         ease: 'Sine.easeIn',
         onComplete: () => this.gridLayer?.setVisible(false),
       });
+      if (this.prestigeC) {
+        this.tweens.add({
+          targets: this.prestigeC,
+          alpha: 0,
+          duration: 160,
+          ease: 'Sine.easeIn',
+          onComplete: () => this.prestigeC?.setVisible(false),
+        });
+      }
       this.time.delayedCall(320, () => (this.animating = false));
     }
   }
@@ -455,7 +512,10 @@ export class MenuScene extends Phaser.Scene {
     this.actionButtons = [];
     const save = loadSave();
     const cx = 360;
-    const clearedFinal = (save.levelStars[LEVELS[LEVELS.length - 1].id] ?? 0) > 0;
+    // Endless, once unlocked, never re-locks — a prestige wipes levelStars
+    // but the flag stays (operator pick; migration grandfathers old saves).
+    const clearedFinal =
+      (save.levelStars[LEVELS[LEVELS.length - 1].id] ?? 0) > 0 || save.endlessUnlocked;
     const BY_ROW = 1064;
     const daily = new PillButton(this, {
       x: clearedFinal ? 189 : cx, y: BY_ROW, w: clearedFinal ? 330 : 460, h: 56, label: t('daily'),
@@ -508,6 +568,89 @@ export class MenuScene extends Phaser.Scene {
         },
       }),
     );
+  }
+
+  // ============================================================
+  // Prestige: confirm dialog + the reset itself
+  // ============================================================
+
+  /** Confirm dialog: what gets banked, what's kept, what resets. */
+  private showPrestige(): void {
+    const { width, height } = this.scale;
+    const { total, stars } = this.biomeProgress();
+    const dim = this.add.rectangle(width / 2, height / 2, width, height, 0x05070f, 0.88)
+      .setInteractive().setDepth(80);
+    const panel = this.add.container(width / 2, height / 2).setDepth(81);
+    const card = this.add.graphics();
+    card.fillStyle(C.card, 0.98);
+    card.fillRoundedRect(-300, -250, 600, 500, 24);
+    card.lineStyle(2, C.amber, 0.7);
+    card.strokeRoundedRect(-300, -250, 600, 500, 24);
+    panel.add(card);
+    panel.add(
+      this.add
+        .text(0, -206, t('prestigeTitle'), {
+          fontFamily: FONT, fontSize: '24px', color: CSS.amber, fontStyle: 'bold',
+          align: 'center', wordWrap: { width: 520 },
+        })
+        .setResolution(2).setOrigin(0.5, 0),
+    );
+    panel.add(
+      this.add
+        .text(0, -148, tN('prestigeInfo', total, stars), {
+          fontFamily: FONT, fontSize: '19px', color: CSS.white,
+          align: 'center', wordWrap: { width: 520 },
+        })
+        .setResolution(2).setOrigin(0.5, 0),
+    );
+    panel.add(
+      this.add
+        .text(0, -34, t('prestigeKeep'), {
+          fontFamily: FONT, fontSize: '15px', color: CSS.muted,
+          align: 'center', wordWrap: { width: 520 },
+        })
+        .setResolution(2).setOrigin(0.5, 0),
+    );
+    const close = () => {
+      dim.destroy();
+      panel.destroy();
+    };
+    panel.add(
+      new PillButton(this, {
+        x: 0, y: 110, w: 480, h: 58, label: t('prestigeGo'),
+        onClick: () => {
+          close();
+          this.doPrestige();
+        },
+      }).container,
+    );
+    panel.add(
+      new PillButton(this, {
+        x: 0, y: 184, w: 480, h: 58, label: t('prestigeCancel'),
+        color: C.card2, textColor: CSS.white, fontSize: 20,
+        onClick: close,
+      }).container,
+    );
+  }
+
+  /** Bank the biome's ◆ as ★ prestige, wipe its levelStars, restart the
+   *  menu. writeSave (NOT patchSave — its deep-merge keeps old levelStars
+   *  keys, which would make the reset a no-op). Endless stays unlocked;
+   *  lifetime stats (bestWave/wins/kills), daily, tips, mute/lang survive. */
+  private doPrestige(): void {
+    const save = loadSave();
+    const { stars } = this.biomeProgress();
+    const key = BIOME.woodlands.key;
+    save.levelStars = Object.fromEntries(
+      Object.entries(save.levelStars).filter(
+        ([id]) => Number(id) < BIOME.woodlands.first || Number(id) > BIOME.woodlands.last,
+      ),
+    );
+    save.prestige = { ...save.prestige, [key]: (save.prestige[key] ?? 0) + stars };
+    save.endlessUnlocked = true;
+    writeSave(save);
+    audio.play('tap');
+    this.scene.restart();
   }
 
   private showHow(): void {

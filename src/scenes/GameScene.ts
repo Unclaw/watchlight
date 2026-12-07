@@ -5,10 +5,12 @@ import {
   C, CSS, FONT, ENEMY_COLOR,
 } from '../theme';
 import {
-  BESTIARY_LEVEL, BIOME_MUSIC, EnemyKind, GAME_H, GAME_W, LEVELS, LevelDef, PATH_WIDTH, PathIndex,
-  COMBAT, RUNES, RuneDef, SpawnGroup, TowerKind, LevelTheme, THEMES,
+  BESTIARY_LEVEL, BIOME_MUSIC, EnemyKind, GAME_H, GAME_W, LEVELS, LevelDef, PathIndex,
+  COMBAT, RUNES, RuneDef, SpawnGroup, TowerKind,
   makePath, waveBonus, waveGroups, BOSS_LIKES,
 } from '../config';
+import { arenaTheme, ArenaTheme } from '../arena/theme';
+import { paintArena } from '../arena/painter';
 import { Rng, todayDailySeed } from '../rng';
 import { audio } from '../audio';
 import { loadSave, patchSave } from '../save';
@@ -76,30 +78,6 @@ interface Tile {
   tower: Tower | null;
 }
 
-/** Radial glow drawn as ring circles — the vector equivalent of the
- * 'glow' texture (BootScene glowRings, 6 rings + opaque 18% core) at sprite
- * alpha `mult`. Ring alphas are solved recursively so the CUMULATIVE
- * sequential blend equals the texture's cumulative × mult exactly at every
- * band (naive per-ring ×mult overshoots inner bands — blending isn't
- * linear). Used by the static bake; the core is filled separately where an
- * additive-equivalent colour is needed. */
-function glowRingRecipe(g: Phaser.GameObjects.Graphics, cx: number, cy: number, R: number, color: number, mult: number): void {
-  const N = 6;
-  const a: number[] = [];
-  for (let i = 1; i <= N; i++) a[i] = 0.05 * ((N - i + 1) / N) + 0.03; // texture ring alphas
-  // cumulative texture alpha inside band k (rings k..N all cover it)
-  const T: number[] = [];
-  T[N + 1] = 0;
-  for (let k = N; k >= 1; k--) T[k] = 1 - (1 - T[k + 1]) * (1 - a[k]);
-  const s: number[] = [];
-  for (let k = N + 1; k >= 1; k--) s[k] = mult * T[k]; // target cumulative
-  for (let k = N; k >= 1; k--) {
-    const c = 1 - (1 - s[k]) / (1 - s[k + 1]); // solved per-ring alpha
-    g.fillStyle(color, c);
-    g.fillCircle(cx, cy, (R * k) / N);
-  }
-}
-
 export class GameScene extends Phaser.Scene {
   // --- run state ---
   mode: RunMode = 'level';
@@ -154,6 +132,8 @@ export class GameScene extends Phaser.Scene {
   private selectedTile = -1;
   private selRing!: Phaser.GameObjects.Graphics;
   private rangeRing!: Phaser.GameObjects.Arc;
+  /** Vine tethers — grove→empowered-tower roots (see refreshGroveTethers). */
+  private groveTethers!: Phaser.GameObjects.Graphics;
   private banner?: Phaser.GameObjects.Text;
   private lanternGlow?: Phaser.GameObjects.Image;
   private lanternTween?: Phaser.Tweens.Tween;
@@ -247,6 +227,17 @@ export class GameScene extends Phaser.Scene {
     this.sheet = new BuildSheet(this);
     this.selRing = this.add.graphics().setDepth(14);
     this.rangeRing = this.add.arc(0, 0, 10).setStrokeStyle(2, 0xeef2ff, 0.35).setVisible(false).setDepth(5);
+    // grove→tower roots: ground layer (under sprites, over aura rings)
+    this.groveTethers = this.add.graphics().setDepth(5);
+    this.tweens.add({
+      targets: this.groveTethers,
+      alpha: { from: 0.72, to: 1 },
+      duration: 1600,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+    this.refreshGroveTethers();
 
     // auto-pause when iOS Safari background the tab (research D8) — and when
     // the screen LOCKS (wake-lock release; audio hard-stops via main.ts).
@@ -321,63 +312,39 @@ export class GameScene extends Phaser.Scene {
   // ============================================================
   // Map & decor
   // ============================================================
+  /** Woodlands arena theme for the level on screen (daily/endless play the
+   *  bestiary map's theme). */
+  private arenaTheme(): ArenaTheme {
+    return arenaTheme((this.mode === 'level' ? this.level : BESTIARY_LEVEL).id);
+  }
+
   private drawMap(): void {
-    const theme = this.levelTheme();
+    const theme = this.arenaTheme();
     this.cameras.main.setBackgroundColor(theme.bg);
 
-    // soft radial lift behind the playfield — baked FIRST (directly over the
-    // theme bg) as ring circles + additive-equivalent core, the same recipe
-    // the 'glow' texture is generated from. Drawn under the sky/trees/path
-    // (instead of additively over them) so nothing gets eaten; the huge ADD
-    // quad leaves the per-frame render entirely (see bakeStatics).
-    const lift = this.add.graphics();
-    const R = (128 * 2) / 2 * 7; // glow texture half-size (128·S=2) × map scale 7
-    const LCX = GAME_W / 2, LCY = 560;
-    glowRingRecipe(lift, LCX, LCY, R, theme.fieldGlow, 0.5);
-    // the texture's opaque 18% core, in ADD-equivalent form over the bg:
-    // bg + fieldGlow×0.5 (sprite alpha), filled opaque
-    {
-      const bg = theme.bg;
-      const fg = theme.fieldGlow;
-      const mix = (sh: number) => Math.min(255, Math.round(((bg >> sh) & 0xff) + ((fg >> sh) & 0xff) * 0.5));
-      lift.fillStyle(Phaser.Display.Color.GetColor(mix(16), mix(8), mix(0)), 1);
-      lift.fillCircle(LCX, LCY, R * 0.18);
-    }
-    this.statics.push(lift);
-
-    this.drawAmbience(theme);
-    const g = this.add.graphics().setDepth(1);
-    this.statics.push(g);
-
-    // path: wide dark band, thin luminous centre, chevrons for direction
-    const wps = this.level.map.waypoints;
-    g.lineStyle(PATH_WIDTH, theme.path, 1);
-    g.beginPath();
-    g.moveTo(wps[0].x, wps[0].y);
-    for (let i = 1; i < wps.length; i++) g.lineTo(wps[i].x, wps[i].y);
-    g.strokePath();
-    g.lineStyle(PATH_WIDTH - 10, theme.pathInner, 1);
-    g.strokePath();
-    g.lineStyle(2, C.line, 0.8);
-    g.strokePath();
-
-    for (let d = 120; d < this.path.len - 40; d += 190) {
-      const p = this.path.posAt(d);
-      const p2 = this.path.posAt(d + 14);
-      const ang = Math.atan2(p2.y - p.y, p2.x - p.x);
-      const chev = this.add.graphics().setDepth(2);
-      this.statics.push(chev);
-      chev.fillStyle(C.muted, 0.28);
-      chev.beginPath();
-      chev.moveTo(p.x - Math.cos(ang) * 7 - Math.sin(ang) * 7, p.y - Math.sin(ang) * 7 + Math.cos(ang) * 7);
-      chev.lineTo(p.x + Math.cos(ang) * 9, p.y + Math.sin(ang) * 9);
-      chev.lineTo(p.x - Math.cos(ang) * 7 + Math.sin(ang) * 7, p.y - Math.sin(ang) * 7 - Math.cos(ang) * 7);
-      chev.closePath();
-      chev.fillPath();
+    // The arena (hollow2 · Variant A "Hollow Grove", operator pick
+    // 2026-12-07): sky gradient, stars, sky glow, moon, haze grove, moss
+    // bank, corner canopies, two-tone trees, vines, undergrowth, hidden
+    // wildlife, fog, foxfire, centre lift, L10 moonbeams, path + chevrons,
+    // static particles, spawn marker — every layer is plain Graphics and
+    // is composited ONCE by bakeStatics() (see bake-verify / cdp-perf).
+    // Live on top: spawn glow, flyer markers + lanes, lantern glow + sprite,
+    // motes, tiles, units.
+    const art = paintArena(this, this.level, theme);
+    this.statics.push(...art.statics);
+    this.vignetteStatics.push(...art.vignetteStatics);
+    for (const b of art.beams) {
+      this.add.image(b.x, b.y, b.key).setOrigin(0.5, 0).setRotation(b.rot).setScale(b.sx, b.sy).setDepth(-0.5);
     }
 
-    // murk entrance markers (images — stay live; see bakeStatics)
-    this.add.image(wps[0].x, 30, 'glow').setScale(0.5).setTint(0xff5f7a).setAlpha(0.5).setBlendMode(Phaser.BlendModes.ADD).setDepth(2);
+    // murk entrance glow (ADD image — stays live; see bakeStatics)
+    this.add
+      .image(art.spawn.x, art.spawn.y, 'glow')
+      .setScale(0.5)
+      .setTint(0xff5f7a)
+      .setAlpha(0.55)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(2);
     for (const f of this.level.map.flyerSpawns) {
       const x = Phaser.Math.Clamp(f.x, 26, GAME_W - 26);
       const y = Phaser.Math.Clamp(f.y, 26, GAME_H - 26);
@@ -403,163 +370,41 @@ export class GameScene extends Phaser.Scene {
         .map((id) => RUNES.find((r) => r.id === id))
         .filter((r): r is RuneDef => Boolean(r)),
     );
+
+    // drifting motes — the only animated decor (few, small, additive:
+    // mobile fill-rate rule). The hollow's own fireflies drift in the
+    // lower half and rise on the deep stages.
+    const { color, count } = theme.motes;
+    const rise = theme.stage >= 2;
+    for (let i = 0; i < count; i++) {
+      const m = this.add
+        .image(
+          Phaser.Math.Between(30, GAME_W - 30),
+          rise ? Phaser.Math.Between(560, 1180) : Phaser.Math.Between(240, 900),
+          'dot',
+        )
+        .setTint(color[i % color.length])
+        .setScale(Phaser.Math.FloatBetween(0.04, 0.1))
+        .setAlpha(Phaser.Math.FloatBetween(0.12, 0.32))
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setDepth(2);
+      this.tweens.add({
+        targets: m,
+        y: m.y - (rise ? Phaser.Math.Between(500, 900) : Phaser.Math.Between(60, 140)),
+        x: m.x + Phaser.Math.Between(-50, 50),
+        alpha: rise ? 0.28 : 0,
+        duration: Phaser.Math.Between(rise ? 9000 : 4000, rise ? 16000 : 8000),
+        repeat: -1,
+        delay: Phaser.Math.Between(0, 6000),
+        onRepeat: () => {
+          m.setX(Phaser.Math.Between(30, GAME_W - 30));
+          m.setY(rise ? Phaser.Math.Between(700, 1180) : Phaser.Math.Between(400, 950));
+        },
+      });
+    }
+
     // statics are all collected by now — composite them once (see bakeStatics)
     this.bakeStatics();
-  }
-
-  /** Ambience theme: per campaign level; daily/endless play the bestiary map's theme. */
-  private levelTheme(): LevelTheme {
-    return THEMES[(this.mode === 'level' ? this.level : BESTIARY_LEVEL).id] ?? THEMES[BESTIARY_LEVEL.id];
-  }
-
-  /** Stars / moon / treeline / drifting motes / vignette — all behind the playfield. */
-  private drawAmbience(theme: LevelTheme): void {
-    // star field: one batched graphics, deterministic per level
-    if (theme.stars > 0) {
-      const rng = new Rng(this.level.id * 997 + 17);
-      const starG = this.add.graphics().setDepth(0);
-      this.statics.push(starG);
-      for (let i = 0; i < theme.stars; i++) {
-        starG.fillStyle(0xeef2ff, rng.float(0.12, 0.55));
-        starG.fillCircle(rng.float(14, GAME_W - 14), rng.float(30, 760), rng.float(0.8, 1.9));
-      }
-    }
-
-    // the woodlands mark: conifer silhouettes crowding the top band —
-    // single batched graphics, deterministic per level, forest in front of
-    // the sky but behind the path (depth 0 vs path's 1). The woods style
-    // (theme or ?woods= override) wraps the frame: side columns and/or a
-    // bottom floor strip, all behind the playfield.
-    if (theme.trees) {
-      const { color, count, band } = theme.trees;
-      const style = DEBUG.woods ?? theme.trees.style ?? null;
-      const rng = new Rng(this.level.id * 577 + 3);
-      const tg = this.add.graphics().setDepth(0);
-      this.statics.push(tg);
-      const conifer = (x: number, baseY: number, h: number, a: number) => {
-        const w = h * rng.float(0.42, 0.58);
-        tg.fillStyle(color, a);
-        tg.fillTriangle(x - w, baseY, x + w, baseY, x, baseY - h);
-        tg.fillTriangle(x - w * 0.68, baseY - h * 0.36, x + w * 0.68, baseY - h * 0.36, x, baseY - h * 1.26);
-      };
-      for (let i = 0; i < count; i++) {
-        conifer(rng.float(-12, GAME_W + 12), rng.float(10, band), rng.float(34, 78), rng.float(0.5, 0.8));
-      }
-
-      if (style === 'frame') {
-        // balanced frame: regular side columns + a bottom strip
-        const sr = new Rng(this.level.id * 577 + 91);
-        for (let i = 0; i < count * 0.5; i++) {
-          const h = sr.float(30, 70);
-          conifer(sr.float(-8, 58), sr.float(70, GAME_H - 60), h, sr.float(0.5, 0.78));
-          conifer(GAME_W - sr.float(-8, 58), sr.float(70, GAME_H - 60), h, sr.float(0.5, 0.78));
-        }
-        const fr = new Rng(this.level.id * 577 + 157);
-        for (let i = 0; i < count * 0.7; i++) {
-          conifer(fr.float(0, GAME_W), GAME_H + 10, fr.float(40, 90), fr.float(0.5, 0.78));
-        }
-      } else if (style === 'encroach') {
-        // organic: clusters of large fingers pinch in from the edges, sparse floor
-        const sr = new Rng(this.level.id * 577 + 211);
-        for (let i = 0; i < count * 0.35; i++) {
-          const h = sr.float(50, 110);
-          const y = sr.float(90, GAME_H - 120);
-          // 2-3 tree cluster reaching inward
-          const cx = sr.float(20, 128);
-          for (let k = 0; k < sr.int(2, 3); k++) {
-            conifer(cx + sr.float(-22, 22), y + sr.float(-16, 16), h * sr.float(0.7, 1), sr.float(0.45, 0.7));
-            conifer(GAME_W - cx + sr.float(-22, 22), y + sr.float(-16, 16), h * sr.float(0.7, 1), sr.float(0.45, 0.7));
-          }
-        }
-        const fr = new Rng(this.level.id * 577 + 307);
-        for (let i = 0; i < count * 0.35; i++) {
-          const h = fr.float(30, 60);
-          conifer(fr.float(0, GAME_W), GAME_H + 8, h, fr.float(0.45, 0.7));
-          if (fr.float(0, 1) < 0.18) conifer(fr.float(60, GAME_W - 60), GAME_H + 8, 92, 0.6); // rare sentinel
-        }
-      } else if (style === 'surround') {
-        // canopy wall: packed two-tone rows on sides + floor
-        const sr = new Rng(this.level.id * 577 + 401);
-        for (let y = 80; y < GAME_H - 50; y += sr.float(24, 34)) {
-          const h = sr.float(40, 85);
-          // back row lighter + offset outward, front row darker — parallax depth
-          conifer(sr.float(-20, 34), y + sr.float(-8, 8), h * 0.85, 0.42);
-          conifer(sr.float(26, 64), y + sr.float(-6, 6), h, sr.float(0.52, 0.75));
-          conifer(GAME_W - sr.float(-20, 34), y + sr.float(-8, 8), h * 0.85, 0.42);
-          conifer(GAME_W - sr.float(26, 64), y + sr.float(-6, 6), h, sr.float(0.52, 0.75));
-        }
-        const fr = new Rng(this.level.id * 577 + 523);
-        for (let x = -10; x < GAME_W + 10; x += fr.float(20, 30)) {
-          const h = fr.float(55, 100);
-          conifer(x + fr.float(-8, 8), GAME_H + 14, h * 0.8, 0.42); // back
-          conifer(x + fr.float(-6, 6), GAME_H + 6, h, fr.float(0.52, 0.75)); // front
-        }
-      }
-    }
-
-    // pale moon disc with a soft halo and a subtle bite (the ADD halo is an
-    // image — stays live; only the Graphics disc bakes)
-    if (theme.moon) {
-      const m = theme.moon;
-      this.add
-        .image(m.x, m.y, 'glow')
-        .setScale(m.r / 60)
-        .setTint(0xbfd0ff)
-        .setAlpha(m.alpha * 0.55)
-        .setBlendMode(Phaser.BlendModes.ADD)
-        .setDepth(0);
-      const disc = this.add.graphics().setDepth(0);
-      this.statics.push(disc);
-      disc.fillStyle(0xdde6ff, m.alpha);
-      disc.fillCircle(m.x, m.y, m.r);
-      disc.fillStyle(theme.bg, m.alpha * 0.35);
-      disc.fillCircle(m.x + m.r * 0.42, m.y - m.r * 0.3, m.r * 0.75);
-    }
-
-    // drifting motes — fireflies on calm levels, murk ash rising on the
-    // deep one. Additive but few and small (mobile fill-rate rule, §3).
-    if (theme.motes) {
-      const { color, count, rise } = theme.motes;
-      for (let i = 0; i < count; i++) {
-        const m = this.add
-          .image(
-            Phaser.Math.Between(30, GAME_W - 30),
-            rise ? Phaser.Math.Between(560, 1180) : Phaser.Math.Between(240, 900),
-            'dot',
-          )
-          .setTint(color)
-          .setScale(Phaser.Math.FloatBetween(0.04, 0.1))
-          .setAlpha(Phaser.Math.FloatBetween(0.12, 0.32))
-          .setBlendMode(Phaser.BlendModes.ADD)
-          .setDepth(2);
-        this.tweens.add({
-          targets: m,
-          y: rise ? m.y - Phaser.Math.Between(500, 900) : m.y - Phaser.Math.Between(60, 140),
-          x: m.x + Phaser.Math.Between(-50, 50),
-          alpha: rise ? 0.28 : 0,
-          duration: Phaser.Math.Between(rise ? 9000 : 4000, rise ? 16000 : 8000),
-          repeat: -1,
-          delay: Phaser.Math.Between(0, 6000),
-          onRepeat: () => {
-            m.setX(Phaser.Math.Between(30, GAME_W - 30));
-            m.setY(rise ? Phaser.Math.Between(700, 1180) : Phaser.Math.Between(400, 950));
-          },
-        });
-      }
-    }
-
-    // vignette: the 'glow' ring recipe in black at each corner — Graphics
-    // only, baked into the transparent depth-7 texture (see bakeStatics)
-    if (theme.vignette > 0) {
-      const corners: [number, number][] = [[0, 0], [GAME_W, 0], [0, GAME_H], [GAME_W, GAME_H]];
-      for (const [x, y] of corners) {
-        const vg = this.add.graphics();
-        glowRingRecipe(vg, x, y, (128 * 2) / 2 * 6, 0x000000, theme.vignette);
-        vg.fillStyle(0x000000, theme.vignette); // the texture's opaque core
-        vg.fillCircle(x, y, (128 * 2) / 2 * 6 * 0.18);
-        this.vignetteStatics.push(vg);
-      }
-    }
   }
 
   /** Composite the collected static GRAPHICS once into baked textures,
@@ -581,9 +426,8 @@ export class GameScene extends Phaser.Scene {
    * lanes (prep toggle), tiles, aura rings. */
   private bakeStatics(): void {
     if (this.statics.length) {
-      const theme = this.levelTheme();
       const rt = this.add.renderTexture(0, 0, GAME_W, GAME_H).setOrigin(0).setDepth(-1);
-      rt.fill(theme.bg, 1);
+      rt.fill(this.arenaTheme().bg, 1);
       for (const o of this.statics) rt.draw(o);
       for (const o of this.statics) o.destroy();
       this.statics = [];
@@ -605,12 +449,12 @@ export class GameScene extends Phaser.Scene {
 
   private updateLanternGlow(): void {
     if (!this.lanternGlow) return;
-    const m = this.glowMult();
+    const m = this.glowMult() * this.arenaTheme().lanternGlowR; // per-level glow ramp (1.0 → 1.45)
     this.lanternTween?.remove();
-    this.lanternGlow.setScale(1.7 * m).setAlpha(0.5);
+    this.lanternGlow.setScale(1.6 * m).setAlpha(0.5);
     this.lanternTween = this.tweens.add({
       targets: this.lanternGlow,
-      scale: 2.1 * m,
+      scale: 2.0 * m,
       alpha: 0.75,
       duration: 2000,
       yoyo: true,
@@ -813,6 +657,7 @@ export class GameScene extends Phaser.Scene {
     this.towers.push(t);
     audio.play('build');
     this.fx.burst('amber', 6, tile.x, tile.y);
+    this.refreshGroveTethers(); // new grove feeds / new tower may be fed
   }
 
   upgradeTower(tower: Tower): void {
@@ -826,6 +671,7 @@ export class GameScene extends Phaser.Scene {
     tower.upgrade();
     audio.play('upgrade');
     this.fx.burst('white', 10, tower.x, tower.y);
+    this.refreshGroveTethers(); // grove tier changes its reach
     if (this.selectedTile === tower.tileIndex) this.selectTile(tower.tileIndex);
     this.refreshHud(true); // chevrons update instantly after spending
   }
@@ -838,6 +684,7 @@ export class GameScene extends Phaser.Scene {
     this.towers = this.towers.filter((t) => t !== tower);
     tower.destroy();
     audio.play('sell');
+    this.refreshGroveTethers(); // a sold grove/tower severs its roots
     this.refreshHud(true);
   }
 
@@ -966,6 +813,7 @@ export class GameScene extends Phaser.Scene {
     const eff = def?.effect;
     if (eff?.kind === 'stat' && (eff.stat === 'range' || eff.stat === 'groveRange')) {
       for (const t of this.towers) t.refreshAura();
+      this.refreshGroveTethers(); // reach runes change who gets fed
     }
     // the lantern brightens and the peek button takes the new rune
     this.updateLanternGlow();
@@ -1027,6 +875,57 @@ export class GameScene extends Phaser.Scene {
 
   auraPulse(tower: Tower): void {
     this.fx.shockwave(tower.x, tower.y, tower.range);
+  }
+
+  /** Vine tethers: a faint green root from every Wisp Grove to each tower
+   * it empowers — the at-a-glance legibility layer for the grove buff.
+   * Coverage mirrors the sim rule EXACTLY (groveBuffFor, src/sim/stats):
+   * non-grove towers within the grove's effective range; groves never feed
+   * groves. Redraw is change-driven only (build/sell/upgrade/rune) — the
+   * sole per-frame cost is the alpha breathe tween above. */
+  private refreshGroveTethers(): void {
+    const g = this.groveTethers;
+    g.clear();
+    for (const grove of this.towers) {
+      if (grove.kind !== 'grove') continue;
+      const r = grove.range; // effective (runes applied) — the same getter the sim reads
+      let fed = 0;
+      for (const t of this.towers) {
+        if (t.kind === 'grove') continue;
+        const dx = t.x - grove.x;
+        const dy = t.y - grove.y;
+        if (dx * dx + dy * dy > r * r) continue;
+        this.drawTether(g, grove.x, grove.y + 8, t.x, t.y + 8, fed++);
+      }
+    }
+  }
+
+  /** One curved root: quadratic bezier with a perpendicular bow (alternates
+   * per fed tower so a grove feeding several looks organic, and stays
+   * deterministic across redraws — no flicker), plus small root-node knots. */
+  private drawTether(g: Phaser.GameObjects.Graphics, x1: number, y1: number, x2: number, y2: number, idx: number): void {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const bow = Math.min(42, Math.max(16, len * 0.22)) * (idx % 2 === 0 ? 1 : -1);
+    const cx = (x1 + x2) / 2 - (dy / len) * bow;
+    const cy = (y1 + y2) / 2 + (dx / len) * bow;
+    const curve = new Phaser.Curves.QuadraticBezier(
+      new Phaser.Math.Vector2(x1, y1),
+      new Phaser.Math.Vector2(cx, cy),
+      new Phaser.Math.Vector2(x2, y2),
+    );
+    const pts = curve.getPoints(20);
+    g.lineStyle(2, C.green, 0.3);
+    g.beginPath();
+    g.moveTo(pts[0].x, pts[0].y);
+    for (const p of pts) g.lineTo(p.x, p.y);
+    g.strokePath();
+    g.fillStyle(C.green, 0.5);
+    for (const f of [0.32, 0.64, 0.88]) {
+      const p = curve.getPoint(f);
+      g.fillCircle(p.x, p.y, 2.3);
+    }
   }
 
   /** Product of every Wisp Grove's buff covering this tower — shared core

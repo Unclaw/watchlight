@@ -65,6 +65,14 @@ const EN = {
   levelsCleared: (n: number, total: number) => `${n} of ${total} cleared`,
   starsTotal: (n: number, total: number) => `${n} of ${total} ◆`,
   biomeLevels: (n: number) => `${n} levels`,
+  // ---- prestige (reset a fully cleared biome → its ◆ become ★ stars) ----
+  prestige: 'Prestige',
+  prestigeTitle: 'PRESTIGE · THE WOODLANDS',
+  prestigeInfo: (n: number, m: number) =>
+    `All ${n} levels cleared. Your ${m} ◆ become ★ prestige stars — and the forest starts anew.`,
+  prestigeKeep: 'Endless Night stays unlocked · lifetime stats are kept.',
+  prestigeGo: 'Reset the biome',
+  prestigeCancel: 'Not yet',
   back: 'Back',
   chooseLevel: 'Choose a level',
   stripNext: (n: number) => `NEXT · WAVE ${n}`,
@@ -147,6 +155,13 @@ const RU: Partial<Record<StrKey, Entry>> = {
   levelsCleared: (n: number, total: number) => `пройдено ${n} из ${total}`,
   starsTotal: (n: number, total: number) => `◆ ${n} из ${total}`,
   biomeLevels: (n: number) => `${n} ${plural(n, 'уровень', 'уровня', 'уровней')}`,
+  prestige: 'Престиж',
+  prestigeTitle: 'ПРЕСТИЖ · ЧАЩА',
+  prestigeInfo: (_n: number, m: number) =>
+    `Все уровни пройдены. Ваши ◆ (${m}) станут звёздами ★ престижа — и лес начнётся заново.`,
+  prestigeKeep: '«Бесконечная ночь» останется открытой · статистика сохранится.',
+  prestigeGo: 'Начать заново',
+  prestigeCancel: 'Пока нет',
   back: 'Назад',
   chooseLevel: 'Выбери уровень',
   stripNext: (n: number) => `ДАЛЕЕ · ВОЛНА ${n}`,

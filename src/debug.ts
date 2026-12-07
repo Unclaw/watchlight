@@ -20,8 +20,6 @@ export const DEBUG = {
   assert: params.get('assert') === '1',
   /** Locale override (en | ru) — preview with ?lang=ru. */
   lang: (params.get('lang') as 'en' | 'ru' | null) ?? undefined,
-  /** Woods-overlay style override (frame | encroach | surround) — decor review. */
-  woods: params.get('woods') as 'frame' | 'encroach' | 'surround' | null,
   /** Background-music track preview: woodlands | deepmarsh | ashen (MUSIC key). */
   bg: params.get('bg') as 'woodlands' | 'deepmarsh' | 'ashen' | null,
 } as const;

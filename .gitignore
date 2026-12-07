@@ -8,5 +8,6 @@ scripts/.sim-bundle.mjs
 scripts/.sim-policies.mjs
 theme-variants/
 ui-audit*/
+arena-shots/
 /watchlight.bundle
 /archive/

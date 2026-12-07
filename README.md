@@ -5,7 +5,7 @@ Murk-creatures. Short, replayable runs; roguelite rune picks. Plays anywhere —
 tablet, desktop — and installs from the browser as an offline PWA. **Non-commercial** —
 an exploration of possibilities, free to play, nothing sold.
 
-**Status:** beta v0.8.5 — live on GitHub Pages · **Stack:** TypeScript (strict) · Vite ·
+**Status:** beta v0.9.0 — live on GitHub Pages · **Stack:** TypeScript (strict) · Vite ·
 Phaser 3 · PWA (a native wrap via Capacitor stays optional).
 **Languages:** English + Русский — auto-detected from the device, switchable on the
 menu (bottom row), overridable per URL with `?lang=ru|en`. All strings live in `src/i18n.ts`.
@@ -54,10 +54,12 @@ worker caches the shell; home-screen PWA storage is ITP-exempt on iOS).
 ```
 src/
   main.ts            entry: Phaser config (FIT scale, 60fps cap), audio unlock, SW
-  config.ts          ALL game data: 10 levels (maps/waves/rosters/themes),
+  config.ts          ALL game data: 10 levels (maps/waves/rosters),
                      5 towers, 8 enemy families, 16 runes, endless generator,
                      per-biome music defs (MUSIC)
   theme.ts           palette (single visual language everywhere)
+  arena/             Woodlands arena art (Hollow Grove): theme ramp + decor
+                     generators drawn as Graphics and baked once per run
   i18n.ts            every player string: EN source of truth + full RU localization
   rng.ts             seeded mulberry32 (deterministic daily runs)
   audio.ts           procedural WebAudio: 14-voice pool, per-cue throttling,
@@ -128,16 +130,20 @@ npx cap add ios && npx cap sync && npx cap open ios
 
 ## Status / roadmap
 
-**Beta, live on GitHub Pages** — v0.8.4: the full **Woodlands arc** with the
-Root & Sprout finale; balance is sim-validated (30-seed policy sweeps) and
-level reworks are 0-leak-probed (L7/L8/L9 all have attainable perfect runs).
-Static map art bakes once per run — frames are 30–37% lighter on weak GPUs
-(profiling was prompted by on-device FPS drops and healer-wave overheating).
+**Beta, live on GitHub Pages** — v0.9.0: the full **Woodlands arc** with the
+Root & Sprout finale, the decluttered **Hollow Grove arenas** (geometric
+two-tone groves with hidden wildlife), and **Prestige** — reset a fully
+cleared biome to bank its stars as ★ prestige. Balance is sim-validated
+(30-seed policy sweeps) and level reworks are 0-leak-probed (L7/L8/L9 all
+have attainable perfect runs). Static map art bakes once per run — frames
+are 30–37% lighter on weak GPUs (profiling was prompted by on-device FPS
+drops and healer-wave overheating).
 
 Shipped so far:
 
-- 10-level **Woodlands** arc (biome hub menu, per-level ambience themes with
-  the woodland-frame overlay, progressive tower/roster unlocks) —
+- 10-level **Woodlands** arc (biome hub menu, the Hollow Grove arenas — a
+  geometric two-tone grove around every map with hidden wildlife and a
+  4-stage mood ramp, progressive tower/roster unlocks) —
   L1 *The Crossing* → L10 *The Heartwood*
 - 5 towers × 3 tiers — incl. the Wisp Grove support tower (L6+)
 - 8 enemy families — runners, swarm, shielded, flyers, healers, boss,
@@ -146,8 +152,10 @@ Shipped so far:
 - 16 roguelite runes (level-roster filtered, ≥2 exclusive per tower),
   press-and-hold rune peek, lantern glow as rune meter
 - Flyer-lane prep preview + first-time mechanic tips; Endless Night
-  (unlocks after L10), UTC-seeded Daily Run (full-bestiary map),
-  prep/wave sell-refund economy, screen wake lock
+  (unlocks after L10, never re-locks), UTC-seeded Daily Run
+  (full-bestiary map), prep/wave sell-refund economy, screen wake lock
+- **Prestige stars** — reset a fully cleared biome to bank its earned
+  ◆ as ★ prestige (menu badge shows the total); cosmetic, per-biome ready
 - Performance: static map art (sky/trees/moon/path/vignette) baked once per
   run into two textures — per-frame Graphics cost ~58% → 2 quads
 - Procedural **lo-fi soundtrack** — the per-biome music engine (one MusicDef

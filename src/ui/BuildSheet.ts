@@ -6,6 +6,7 @@ import { TowerKind } from '../config';
 import { audio } from '../audio';
 import { t, tN, towerBlurb, towerName } from '../i18n';
 import { groveGainMult } from '../runes';
+import { towerDmg, towerRange, towerRate } from '../sim/stats';
 import type { GameScene } from '../scenes/GameScene';
 import type { Tower } from '../entities/Tower';
 
@@ -317,6 +318,11 @@ export class BuildSheet {
       .setResolution(2).setOrigin(0, 0.5);
 
     const next = tower.tier < 2 ? def.tiers[tower.tier + 1] : null;
+    // like-for-like arrows: the next-tier value goes through the SAME
+    // effective pipeline (runes + grove buffs) as the current one — a raw
+    // tier stat beside an effective one reads as a downgrade when a grove
+    // is feeding the tower (stat source shape: src/sim/stats TowerStatSource)
+    const nextSrc = next ? { kind: tower.kind, tier: tower.tier + 1, x: tower.x, y: tower.y } : null;
     const line = (label: string, v: string, nv: string | null, i: number) => {
       const y = height - this.sheetH + 92 + i * 30;
       this.content.add(
@@ -347,10 +353,10 @@ export class BuildSheet {
       line('damage', `+${Math.round((eff.dmg - 1) * 100)}%`, nEff ? `+${Math.round((nEff.dmg - 1) * 100)}%` : null, 0);
       line('rate', `+${Math.round((eff.rate - 1) * 100)}%`, nEff ? `+${Math.round((nEff.rate - 1) * 100)}%` : null, 1);
     } else {
-      line('damage', `${Math.round(tower.dmg)}`, next ? `${Math.round(def.tiers[tower.tier + 1].dmg)}` : null, 0);
-      line('rate', `${tower.rate.toFixed(1)}/s`, next ? `${def.tiers[tower.tier + 1].rate.toFixed(1)}/s` : null, 1);
+      line('damage', `${Math.round(tower.dmg)}`, nextSrc ? `${Math.round(towerDmg(nextSrc, this.scene.towers, this.scene.runes))}` : null, 0);
+      line('rate', `${tower.rate.toFixed(1)}/s`, nextSrc ? `${towerRate(nextSrc, this.scene.towers, this.scene.runes).toFixed(1)}/s` : null, 1);
     }
-    line('range', `${Math.round(tower.range)}`, next ? `${def.tiers[tower.tier + 1].range}` : null, 2);
+    line('range', `${Math.round(tower.range)}`, nextSrc ? `${Math.round(towerRange(nextSrc, this.scene.runes))}` : null, 2);
 
     // upgrade / sell — centred action row: 65..395 + 20 gap + 415..655
     const upY = height - 74;

@@ -24,16 +24,31 @@ export interface SaveData {
   tips: Record<number, boolean>;
   /** Interface language. 'auto' = follow the device language. */
   lang: 'en' | 'ru' | 'auto';
+  /** Prestige stars banked per biome (key = BIOME.key, e.g. 'woodlands'):
+   * every prestige adds the biome's earned ◆ to its tally. The menu badge
+   * shows the sum across biomes. Cosmetic-only for now. */
+  prestige: Record<string, number>;
+  /** Endless Night, once unlocked, NEVER re-locks — even after a prestige
+   * wipes levelStars (operator pick 2026-12-14). */
+  endlessUnlocked: boolean;
 }
 
 const KEY = 'watchlight.save';
 /** Keys written before the envelope landed (bare SaveData payloads). */
 const LEGACY_KEYS = ['watchlight.save.v1'];
 /** Current payload version — bump per schema change, add a MIGRATIONS entry. */
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 /** MIGRATIONS[i] upgrades a payload from schema v=i+1 to v=i+2, in order. */
 const MIGRATIONS: ((data: unknown) => unknown)[] = [
-  // (none yet — v1 is current)
+  // v1 → v2: prestige lands. Endless Night used to be gated purely on the
+  // final level's stars — grandfather anyone who had cleared it, so a later
+  // prestige (which wipes levelStars) can never re-lock it.
+  (data) => {
+    if (!isPlainObject(data)) return data;
+    const stars = isPlainObject(data.levelStars) ? data.levelStars : {};
+    if (Number(stars[10] ?? 0) > 0) return { ...data, endlessUnlocked: true };
+    return data;
+  },
 ];
 
 const DEFAULTS: SaveData = {
@@ -47,6 +62,8 @@ const DEFAULTS: SaveData = {
   levelStars: {},
   tips: {},
   lang: 'auto',
+  prestige: {},
+  endlessUnlocked: false,
 };
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
@@ -129,6 +146,11 @@ export function loadSave(): SaveData {
 
 export function writeSave(data: SaveData): void {
   persist(data);
+}
+
+/** Sum of ★ prestige stars banked across all biomes (menu badge + flair). */
+export function prestigeTotal(save: SaveData): number {
+  return Object.values(save.prestige ?? {}).reduce((a, b) => a + b, 0);
 }
 
 export function patchSave(patch: Partial<SaveData>): SaveData {

@@ -3,7 +3,9 @@
 // Textures render at 2× logical size and are displayed at 0.5 scale so the
 // game stays crisp on 3× Retina screens while never exceeding tiny GPU budgets.
 import Phaser from 'phaser';
-import { C, TOWER_COLOR, ENEMY_COLOR } from '../theme';
+import { TOWER_COLOR, ENEMY_COLOR } from '../theme';
+import { makeBeamTextures } from '../arena/beams';
+import { arenaTheme } from '../arena/theme';
 
 const S = 2; // supersample factor
 
@@ -269,38 +271,53 @@ export class BootScene extends Phaser.Scene {
       gr.destroy();
     }
 
-    // build tile (empty / hover)
-    for (const [key, strokeA] of [['tile', 0.35], ['tile_hover', 0.9]] as const) {
+    // build tile (empty / hover) — Hollow Grove slot: near-black moss
+    // fill, sea-green outline, mint dot in a soft cyan halo (hollow2 slot
+    // style; the halo is the SVG's blurred glow, approximated as rings)
+    for (const [key, strokeA, glowK] of [['tile', 0.4, 1], ['tile_hover', 0.9, 1.5]] as const) {
       const s = 64 * S;
       const gt = this.add.graphics();
-      gt.fillStyle(0x101830, 0.85);
-      gt.fillRoundedRect(0, 0, s, s, 12 * S);
-      gt.lineStyle(2 * S, C.muted, strokeA);
-      gt.strokeRoundedRect(0, 0, s, s, 12 * S);
-      gt.fillStyle(C.muted, strokeA * 0.8);
-      gt.fillCircle(s / 2, s / 2, 3.5 * S);
+      gt.fillStyle(0x08140e, 0.85);
+      gt.fillRoundedRect(0, 0, s, s, 14 * S);
+      gt.lineStyle(2 * S, 0x8cdcb4, strokeA);
+      gt.strokeRoundedRect(0, 0, s, s, 14 * S);
+      for (const [r, a] of [[8, 0.1], [6.5, 0.14], [5.5, 0.18]] as const) {
+        gt.fillStyle(0x4fd8eb, Math.min(1, a * glowK));
+        gt.fillCircle(s / 2, s / 2, r * S);
+      }
+      gt.fillStyle(0xa8e6c8, 1);
+      gt.fillCircle(s / 2, s / 2, 5 * S);
       gt.generateTexture(key, s, s);
       gt.destroy();
     }
 
-    // lantern: the one big sprite — white-hot diamond in an amber ring
+    // lantern: Hollow Grove lantern — pale gold outer ring, dark glass,
+    // amber ring, warm inner bloom, white-hot diamond core (the big halo is
+    // the live ADD glow image in GameScene/MenuScene)
     {
       const s = 200 * S;
       const gl = this.add.graphics();
       const c = s / 2;
-      glowRings(gl, s / 2, C.amber, 6);
-      gl.lineStyle(5 * S, C.amber, 1);
-      gl.strokeCircle(c, c, s * 0.19);
-      const r = s * 0.13;
-      gl.fillStyle(C.amber, 1);
+      gl.lineStyle(3 * S, 0xffd97a, 0.5);
+      gl.strokeCircle(c, c, 52 * S);
+      gl.fillStyle(0x100c04, 0.55);
+      gl.fillCircle(c, c, 38 * S);
+      for (const [r, a] of [[26, 0.12], [21, 0.16], [16, 0.2], [11, 0.25]] as const) {
+        gl.fillStyle(0xffc24b, a);
+        gl.fillCircle(c, c, r * S);
+      }
+      gl.lineStyle(6 * S, 0xffc24b, 1);
+      gl.strokeCircle(c, c, 38 * S);
+      const r = 21.2 * S; // 30×30 square turned 45°
+      gl.fillStyle(0xfff3d0, 1);
       polyPath(gl, [{ x: c, y: c - r }, { x: c + r, y: c }, { x: c, y: c + r }, { x: c - r, y: c }]);
-      gl.fillPath();
-      gl.fillStyle(0xfff4d6, 1);
-      polyPath(gl, [{ x: c, y: c - r * 0.5 }, { x: c + r * 0.5, y: c }, { x: c, y: c + r * 0.5 }, { x: c - r * 0.5, y: c }]);
       gl.fillPath();
       gl.generateTexture('lantern', s, s);
       gl.destroy();
     }
+
+    // Stag's Court (L10) moonbeams: two soft canvas textures (see arena/beams.ts)
+    makeBeamTextures(this, arenaTheme(10).rays!);
 
     // enemies + towers
     for (const kind of Object.keys(ENEMY_COLOR)) enemyTexture(this, kind, ENEMY_COLOR[kind]);
